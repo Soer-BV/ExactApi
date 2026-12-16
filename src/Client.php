@@ -11,6 +11,16 @@ class Client
     protected string $administration;
     protected string $apiKey;
 
+    /**
+     * Seconds to wait for the connection to be established.
+     */
+    protected int $connectTimeout = 10;
+
+    /**
+     * Maximum number of seconds a request may take in total (0 = no limit).
+     */
+    protected int $timeout = 300;
+
     public function __construct(string $host, string $administration, string $apiKey)
     {
         $this->host = $host;
@@ -18,8 +28,27 @@ class Client
         $this->apiKey = $apiKey;
     }
 
+    public function setConnectTimeout(int $seconds): self
+    {
+        $this->connectTimeout = $seconds;
+
+        return $this;
+    }
+
+    public function setTimeout(int $seconds): self
+    {
+        $this->timeout = $seconds;
+
+        return $this;
+    }
+
     /**
-     * @throws Exception
+     * @throws Exception                 Any non-2xx response.
+     * @throws TimeoutException          No response in time (curl timeout, or HTTP 524/504 from a proxy such as
+     *                                   Cloudflare). The server may still be processing the request: do NOT blindly
+     *                                   resend non-idempotent requests.
+     * @throws TooManyRequestsException  HTTP 429, e.g. the Globe input file is in use. Safe to retry after a pause.
+     * @throws ConnectionException       The request could not be sent or no HTTP response was received.
      */
     public function sendRequest($endpoint, $method, $params = [], $data = null)
     {
@@ -48,26 +77,59 @@ class Client
 
         curl_setopt($curl, CURLOPT_URL, $url);
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, $this->connectTimeout);
+        curl_setopt($curl, CURLOPT_TIMEOUT, $this->timeout);
         curl_setopt($curl, CURLOPT_HTTPHEADER, array(
             'X-ApiKey: ' . $this->apiKey,
             'administration: ' . $this->administration,
             'Content-Type: application/json'
         ));
 
-
-        $result = curl_exec($curl);
-        $headerInfo = curl_getinfo($curl);
-        // throw error if $result returns other header then status 200
-        $acceptedHeaders = [200, 201, 204];
-
-        if ($headerInfo['http_code'] != in_array($headerInfo['http_code'], $acceptedHeaders)) {
-            throw new Exception('Status' . $headerInfo['http_code'] . ' received: ' . $result);
+        try {
+            $result = curl_exec($curl);
+            $errorNumber = curl_errno($curl);
+            $errorMessage = curl_error($curl);
+            $statusCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        } finally {
+            curl_close($curl);
         }
 
-        curl_close($curl);
-
+        $this->assertSuccessfulResponse($method, $endpoint, $result, $statusCode, $errorNumber, $errorMessage);
 
         return $result;
+    }
+
+    /**
+     * @param string|false $result
+     * @throws Exception
+     */
+    protected function assertSuccessfulResponse(string $method, string $endpoint, $result, int $statusCode, int $errorNumber, string $errorMessage): void
+    {
+        $request = $method . ' ' . $endpoint;
+
+        if ($errorNumber === CURLE_OPERATION_TIMEDOUT) {
+            throw new TimeoutException('Timeout after ' . $this->timeout . 's on ' . $request . ': ' . $errorMessage, 0, null, null);
+        }
+
+        if ($errorNumber !== 0 || $result === false || $statusCode === 0) {
+            throw new ConnectionException('No response for ' . $request . ': ' . $errorMessage, 0, null, null);
+        }
+
+        if (in_array($statusCode, [200, 201, 204], true)) {
+            return;
+        }
+
+        $message = 'Status' . $statusCode . ' received on ' . $request . ': ' . $result;
+
+        if ($statusCode === 524 || $statusCode === 504) {
+            throw new TimeoutException($message, $statusCode, null, $result);
+        }
+
+        if ($statusCode === 429) {
+            throw new TooManyRequestsException($message, $statusCode, null, $result);
+        }
+
+        throw new Exception($message, $statusCode, null, $result);
     }
 
     /**
@@ -239,6 +301,36 @@ class Client
     public function authorizePurchaseOrder($orderNumber)
     {
         return $this->sendRequest("api/PurchaseOrder/" . $orderNumber . "/Authorize/", "GET");
+    }
+
+    /**
+     * Add one or more lines to an existing purchase order.
+     *
+     * Use this to build large orders in batches, so a single request stays well below the proxy timeout.
+     *
+     * @param array<int, array<string, mixed>> $lines
+     * @throws Exception
+     */
+    public function addPurchaseOrderLines(string $purchaseOrderNumber, array $lines)
+    {
+        return $this->sendRequest("api/PurchaseOrder/AddNewLine", "POST", [], [
+            'PurchaseOrderNumber' => $purchaseOrderNumber,
+            'Lines' => array_values($lines),
+        ]);
+    }
+
+    /**
+     * Add one or more lines to an existing sales order.
+     *
+     * @param array<int, array<string, mixed>> $lines
+     * @throws Exception
+     */
+    public function addSalesOrderLines(string $salesOrderNumber, array $lines)
+    {
+        return $this->sendRequest("api/SalesOrder/AddNewLine", "POST", [], [
+            'SalesOrderNumber' => $salesOrderNumber,
+            'Lines' => array_values($lines),
+        ]);
     }
 
     /**
