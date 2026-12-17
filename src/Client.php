@@ -11,14 +11,8 @@ class Client
     protected string $administration;
     protected string $apiKey;
 
-    /**
-     * Seconds to wait for the connection to be established.
-     */
     protected int $connectTimeout = 10;
 
-    /**
-     * Maximum number of seconds a request may take in total (0 = no limit).
-     */
     protected int $timeout = 300;
 
     public function __construct(string $host, string $administration, string $apiKey)
@@ -43,12 +37,7 @@ class Client
     }
 
     /**
-     * @throws Exception                 Any non-2xx response.
-     * @throws TimeoutException          No response in time (curl timeout, or HTTP 524/504 from a proxy such as
-     *                                   Cloudflare). The server may still be processing the request: do NOT blindly
-     *                                   resend non-idempotent requests.
-     * @throws TooManyRequestsException  HTTP 429, e.g. the Globe input file is in use. Safe to retry after a pause.
-     * @throws ConnectionException       The request could not be sent or no HTTP response was received.
+     * @throws Exception
      */
     public function sendRequest($endpoint, $method, $params = [], $data = null)
     {
@@ -61,9 +50,7 @@ class Client
                 break;
             case "POST":
                 curl_setopt($curl, CURLOPT_POST, 1);
-                if ($data) {
-                    curl_setopt($curl, CURLOPT_POSTFIELDS, json_encode($data));
-                }
+                curl_setopt($curl, CURLOPT_POSTFIELDS, $data ? json_encode($data) : '');
                 break;
             case "PUT":
                 curl_setopt($curl, CURLOPT_CUSTOMREQUEST, "PUT");
@@ -108,7 +95,7 @@ class Client
         $request = $method . ' ' . $endpoint;
 
         if ($errorNumber === CURLE_OPERATION_TIMEDOUT) {
-            throw new TimeoutException('Timeout after ' . $this->timeout . 's on ' . $request . ': ' . $errorMessage, 0, null, null);
+            throw new TimeoutException('Timeout on ' . $request . ' (connect timeout ' . $this->connectTimeout . 's, total timeout ' . $this->timeout . 's): ' . $errorMessage, 0, null, null);
         }
 
         if ($errorNumber !== 0 || $result === false || $statusCode === 0) {
@@ -305,8 +292,6 @@ class Client
 
     /**
      * Add one or more lines to an existing purchase order.
-     *
-     * Use this to build large orders in batches, so a single request stays well below the proxy timeout.
      *
      * @param array<int, array<string, mixed>> $lines
      * @throws Exception
