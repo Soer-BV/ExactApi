@@ -61,9 +61,9 @@ class Client
                 break;
             case "POST":
                 curl_setopt($curl, CURLOPT_POST, 1);
-                if ($data) {
-                    curl_setopt($curl, CURLOPT_POSTFIELDS, json_encode($data));
-                }
+                // Always send a body: a POST without one has no Content-Length header, which IIS/Cloudflare
+                // can reject with HTTP 411 Length Required (e.g. api/PurchaseOrder/{number}/Receipt).
+                curl_setopt($curl, CURLOPT_POSTFIELDS, $data ? json_encode($data) : '');
                 break;
             case "PUT":
                 curl_setopt($curl, CURLOPT_CUSTOMREQUEST, "PUT");
