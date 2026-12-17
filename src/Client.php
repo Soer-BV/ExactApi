@@ -108,7 +108,7 @@ class Client
         $request = $method . ' ' . $endpoint;
 
         if ($errorNumber === CURLE_OPERATION_TIMEDOUT) {
-            throw new TimeoutException('Timeout after ' . $this->timeout . 's on ' . $request . ': ' . $errorMessage, 0, null, null);
+            throw new TimeoutException('Timeout on ' . $request . ' (connect timeout ' . $this->connectTimeout . 's, total timeout ' . $this->timeout . 's): ' . $errorMessage, 0, null, null);
         }
 
         if ($errorNumber !== 0 || $result === false || $statusCode === 0) {
